@@ -27,7 +27,7 @@ func TestArguments(t *testing.T) {
 	}{
 		{[]string{"--help"}, 0, "Usage:"},
 		{[]string{"help"}, 0, "Commands:"},
-		{[]string{"--version"}, 0, "pt-gtid-check 0.1.1"},
+		{[]string{"--version"}, 0, "pt-gtid-check 0.1.2"},
 		{nil, 1, "give a SERVER"},
 		{[]string{"diagnose"}, 1, "pt-gtid-check diagnose h=10.0.0.1"},
 		{[]string{"h=a", "h=b"}, 1, "give one SERVER"},
@@ -140,5 +140,35 @@ func TestLive(t *testing.T) {
 	code, out, _ = runArgs("", "diagnose", d, "--format", "json")
 	if code == 1 || !strings.Contains(out, `"command": "diagnose"`) {
 		t.Fatalf("json: exit %d\n%s", code, out)
+	}
+}
+
+func TestTerminate(t *testing.T) {
+	cases := map[string]string{
+		"SET GLOBAL x = 1":                   "SET GLOBAL x = 1;",
+		"SET PERSIST y = WARN  -- then look": "SET PERSIST y = WARN;  -- then look",
+		"-- wait for it":                     "-- wait for it",
+	}
+	for in, want := range cases {
+		if got := terminate(in); got != want {
+			t.Errorf("%q: got %q, want %q", in, got, want)
+		}
+	}
+}
+
+// The fix command offers --execute only when a fix can run with it.
+func TestFixHint(t *testing.T) {
+	byHand := gtidcheck.Fix{Title: "Restart", Server: "h:1", Statements: []string{"SET GLOBAL x = 1"}, Why: "needs a restart"}
+	runs := gtidcheck.Fix{Title: "Start", Server: "h:1", Statements: []string{"START REPLICA"}, Executable: true}
+	for _, c := range []struct {
+		fix  gtidcheck.Fix
+		want string
+	}{{byHand, "run them by hand"}, {runs, "fix --execute"}} {
+		var out bytes.Buffer
+		tl := &tool{o: &options{}, out: &out}
+		tl.printFixes(&result{findings: []gtidcheck.Finding{{Severity: gtidcheck.Critical, Server: "h:1", Title: "x", Fixes: []gtidcheck.Fix{c.fix}}}})
+		if !strings.Contains(out.String(), c.want) || (c.fix.Executable == false && strings.Contains(out.String(), "--execute")) {
+			t.Errorf("%s: %s", c.fix.Title, out.String())
+		}
 	}
 }

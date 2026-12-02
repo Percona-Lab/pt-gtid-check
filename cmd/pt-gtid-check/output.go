@@ -142,11 +142,7 @@ func (t *tool) printFix(x gtidcheck.Fix, pad string) {
 	}
 	t.printf("%s%sFix:%s %s, on %s %s\n", pad, k.boldCyan, k.reset, x.Title, x.Server, tag)
 	for _, s := range x.Statements {
-		end := ";"
-		if strings.HasPrefix(s, "--") || strings.Contains(s, "  --") {
-			end = ""
-		}
-		t.printf("%s  %s%s\n", pad, s, end)
+		t.printf("%s  %s\n", pad, terminate(s))
 	}
 	for _, n := range x.Notes {
 		t.printf("%s  %s%s%s\n", pad, k.dim, indent(wrap(n, 86), pad+"  "), k.reset)
@@ -212,9 +208,32 @@ func (t *tool) printFixes(r *result) {
 		t.printf("Nothing to fix.\n")
 	}
 	t.printSummary(r, "fix")
-	if n > 0 {
-		t.printf("Run %s fix --execute to run the fixes marked [runs with --execute], one at a time after asking.\n", toolName)
+	runnable := 0
+	for _, f := range r.findings {
+		for _, x := range f.Fixes {
+			if x.Executable {
+				runnable++
+				break
+			}
+		}
 	}
+	switch {
+	case runnable > 0:
+		t.printf("Run %s fix --execute to run the fixes marked [runs with --execute], one at a time after asking.\n", toolName)
+	case n > 0:
+		t.printf("None of these fixes is run by %s: decide whether you need them, and run them by hand.\n", toolName)
+	}
+}
+
+// terminate adds the semicolon to a statement, before a trailing comment. A comment line is left as it is.
+func terminate(s string) string {
+	if strings.HasPrefix(s, "--") {
+		return s
+	}
+	if i := strings.Index(s, "  --"); i >= 0 {
+		return s[:i] + ";" + s[i:]
+	}
+	return s + ";"
 }
 
 func (t *tool) printDiagnose(r *result) {

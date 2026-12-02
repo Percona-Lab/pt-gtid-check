@@ -365,7 +365,12 @@ func (a *analyzer) settings(s *Server) {
 			if sev == Info {
 				title += ": fine without asynchronous replication"
 			}
-			a.add(Finding{Severity: sev, Code: "gtid-mode", Server: label, Title: title, Explain: explain, Fixes: []Fix{fix}})
+			fixes := []Fix{fix}
+			if sev == Info {
+				fixes = nil // nothing to fix now
+				explain += " To add asynchronous replication later, turn GTIDs on first, in stages on every node: https://dev.mysql.com/doc/refman/8.0/en/replication-mode-change-online-enable-gtids.html"
+			}
+			a.add(Finding{Severity: sev, Code: "gtid-mode", Server: label, Title: title, Explain: explain, Fixes: fixes})
 		}
 	} else if !st.On("gtid_strict_mode") {
 		f := Fix{Title: "Turn on gtid_strict_mode", Target: s.Node, Statements: []string{"SET GLOBAL gtid_strict_mode = ON"},
@@ -624,7 +629,7 @@ func (a *analyzer) errantMySQL(s *Server, ups []*Server) {
 	}
 	switch {
 	case root.State.Galera || len(a.peers(root)) > 0:
-		inject.Executable, inject.Why = false, "the target is a Galera node: check that your version replicates empty GTID transactions through the cluster first"
+		inject.Executable, inject.Why = false, "the target is a Galera node: check that your version replicates empty GTID transactions through the cluster first, or fix it on the async replicas instead"
 	case root.State.GTIDMode() != "ON":
 		inject.Executable, inject.Why = false, "gtid_mode is not ON on "+root.Label()
 	case root.State.On("super_read_only") || root.State.On("read_only"):
@@ -644,8 +649,80 @@ func (a *analyzer) errantMySQL(s *Server, ups []*Server) {
 	if len(a.replicasOf(s)) > 0 {
 		remove.Notes = append(remove.Notes, "This server has replicas of its own: they keep the errant transactions; fix them the same way.")
 	}
+	if st.Galera || len(a.peers(s)) > 0 {
+		remove.Why = "deletes all of " + s.Label() + "'s binary logs, on a cluster node"
+	}
 	f.Fixes = append(f.Fixes, remove)
+
+	// On a Galera node: the async replicas of the cluster can mark them as done themselves, without touching the cluster.
+	if st.Galera || len(a.peers(s)) > 0 {
+		if n := a.errantOnReplicas(s, errant); n > 0 {
+			f.Fixes = append(f.Fixes, Fix{Title: fmt.Sprintf("Or, without touching the cluster: mark them as done on its %d async %s", n, plural(uint64(n), "replica", "replicas")),
+				Server: s.Label(), Why: "see the errant-upstream findings, one per replica"})
+		}
+	} else if len(st.Channels) > 0 && len(a.replicasOf(s)) == 0 {
+		f.Explain += " A replica that is never promoted and has no replicas of its own can also keep them: they never flow back to its source."
+	}
 	a.add(f)
+}
+
+// errantOnReplicas adds an errant-upstream finding for each async replica of the other nodes of node's Galera cluster
+// that would receive node's errant transactions after moving to it, and returns how many it added. Each replica can commit
+// empty transactions with those GTIDs, so it never applies them, without any change on the cluster.
+func (a *analyzer) errantOnReplicas(node *Server, errant gtid.Set) int {
+	cluster := append([]*Server{node}, a.peers(node)...)
+	member := map[*Server]bool{}
+	for _, m := range cluster {
+		member[m] = true
+	}
+	added := 0
+	seen := map[*Server]bool{}
+	// Replicas of node itself get the transactions from its binary log, like any other: only the replicas of the other
+	// nodes are offered to skip them.
+	for _, r := range a.replicasOf(node) {
+		seen[r] = true
+	}
+	for _, m := range cluster[1:] {
+		for _, r := range a.replicasOf(m) {
+			if member[r] || seen[r] || r.External || r.State.Flavor != MySQL {
+				continue
+			}
+			seen[r] = true
+			have := r.State.Executed
+			for _, c := range r.State.Channels {
+				have = have.Union(c.Retrieved) // received: the replica applies them
+			}
+			need := errant.Subtract(have)
+			if need.Empty() {
+				continue
+			}
+			n := need.Count()
+			st := r.State
+			fix := Fix{Title: "Mark them as done on this replica: commit an empty transaction with each GTID", Target: r.Node,
+				Executable: true, Skip: true,
+				Notes: []string{"The replica then never applies those transactions: right for local writes on " + node.Label() + " that were not meant to replicate (for example made with wsrep_on=OFF), wrong if they are real data changes.",
+					"Nothing changes on the cluster. The replica's own replicas get the empty transactions too."}}
+			gtids, all := need.GTIDs(a.o.MaxInject)
+			switch {
+			case st.GTIDMode() != "ON":
+				fix.Executable, fix.Why = false, "gtid_mode is not ON on "+r.Label()
+				fix.Statements = emptyTransactions(gtids)
+			case !all:
+				fix.Executable, fix.Why = false, fmt.Sprintf("%d transactions is more than --max-inject %d", n, a.o.MaxInject)
+				sample := emptyTransactions(gtids[:min(len(gtids), 2)])
+				fix.Statements = append(sample[:len(sample)-1], "-- ... the same for each GTID of "+need.String(), "SET GTID_NEXT = 'AUTOMATIC'")
+			default:
+				fix.Statements = emptyTransactions(gtids)
+			}
+			a.add(Finding{Severity: Warning, Code: "errant-upstream", Server: r.Label(),
+				Title:   fmt.Sprintf("%d %s written only on cluster node %s: this replica gets them if it moves to that node", n, plural(n, "transaction", "transactions"), node.Label()),
+				Details: []string{"not on this replica: " + need.String()},
+				Explain: "If the replica moves to " + node.Label() + ", it applies these transactions, or stops with error 1236 once they are purged from that node's binary logs.",
+				Fixes:   []Fix{fix}})
+			added++
+		}
+	}
+	return added
 }
 
 func (a *analyzer) errantMariaDB(s *Server, ups []*Server) {

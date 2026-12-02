@@ -11,7 +11,7 @@ With `fix --execute` it runs the fixes that are safe to run as SQL, one at a tim
 It supports MySQL 5.7 to 9.x, Percona Server, Percona XtraDB Cluster and MariaDB 10.x / 11.x, and follows
 Percona Toolkit conventions (DSNs, connection options, `--recursion-method`, configuration files).
 
-> **Status: 0.1.1.** Tested against MySQL 9.7 replication chains. MariaDB, Galera and Aurora support is covered by
+> **Status: 0.1.2.** Tested against MySQL 9.7 replication chains. MariaDB, Galera and Aurora support is covered by
 > unit tests only so far: please try it on those and report problems.
 
 ## Quick start
@@ -86,7 +86,8 @@ Run pt-gtid-check diagnose for the reasons, and pt-gtid-check fix for the fixes 
 
 | Check | Severity | What it means |
 |---|---|---|
-| Errant transactions | critical | A replica has GTIDs its sources (or Galera peers) do not: someone wrote to the replica. After a failover the other replicas apply them, or cannot connect once they are purged. Confirmed with a fresh read of the source, so a transaction committed during the check is not reported. Reported once, on the server where it was written. |
+| Errant transactions | critical | A replica has GTIDs its sources (or Galera peers) do not: someone wrote to the replica. After a failover the other replicas apply them, or cannot connect once they are purged. Confirmed with a fresh read of the source, so a transaction committed during the check is not reported. Reported once, on the server where it was written. A replica that is never promoted and has no replicas of its own can keep them: they never flow back to its source. |
+| Errant transactions upstream | warning | Local writes on a Galera/PXC node (for example made with `wsrep_on=OFF`) that an async replica of another node does not have: it gets them if it moves to that node, or stops with error 1236 once they are purged. |
 | Purged transactions | critical / warning | The source has purged binary logs holding transactions the replica does not have. Critical if the replica is disconnected (it cannot reconnect), warning if it is connected (it will fail on its next reconnect). Same calculation as MySQL's error 1236; on MariaDB it reads the Gtid_list of the source's oldest binary log. |
 | SQL thread error | critical | The error, the failing GTID (from the applier workers), what the error code means, and how to get past it. |
 | IO thread error | critical | Connection, authentication, purged binary logs (1236), duplicate IDs. |
@@ -103,12 +104,14 @@ Run pt-gtid-check diagnose for the reasons, and pt-gtid-check fix for the fixes 
 
 ## Fixes
 
-`fix` lists every fix. `fix --execute` runs only the first fix of each problem marked **[runs with --execute]**:
+`fix` lists every fix. `fix --execute` runs only the first fix of each problem marked **[runs with --execute]**; when
+none is, `fix` says so and does not suggest `--execute`:
 
 | Problem | Fix | Runs with `--execute`? |
 |---|---|---|
 | Errant transactions (MySQL) | Inject empty transactions with those GTIDs at the top of the topology | yes, up to `--max-inject` GTIDs, not on a read-only or Galera server |
 | | Or remove them from the replica's GTID history (`RESET BINARY LOGS AND GTIDS` + `gtid_purged`) | by hand: deletes its binary logs |
+| Errant transactions on a Galera/PXC node | On each async replica of the other nodes: commit an empty transaction with each GTID, so the replica never applies them. Nothing changes on the cluster. Right for local writes not meant to replicate, wrong for real data changes | only with `--allow-skip`, up to `--max-inject` GTIDs |
 | Errant transactions (MariaDB) | `RESET MASTER` and restore `gtid_slave_pos` | by hand |
 | SQL error 1205, 1213 (lock wait, deadlock) | Retry: `START REPLICA SQL_THREAD` | yes |
 | SQL error 1062, 1032, 1452, 1146, ... (data or schema differs) | Skip the transaction: an empty transaction with its GTID (MariaDB: `sql_slave_skip_counter`) | only with `--allow-skip` |
@@ -117,7 +120,7 @@ Run pt-gtid-check diagnose for the reasons, and pt-gtid-check fix for the fixes 
 | Not using auto-positioning | `STOP REPLICA; CHANGE REPLICATION SOURCE TO SOURCE_AUTO_POSITION = 1; START REPLICA` | yes, only when running and nothing is purged or errant |
 | gtid_strict_mode off (MariaDB) | `SET GLOBAL gtid_strict_mode = ON` | yes, unless errant transactions |
 | Purged transactions | Rebuild the replica (clone, XtraBackup); or, if its data is already there, `SET GLOBAL gtid_purged = '+...'` (MySQL 5.7: `STOP SLAVE; RESET MASTER; SET GLOBAL gtid_purged` = executed + missing; `START SLAVE`) | by hand |
-| gtid_mode, log_bin, log_replica_updates, duplicate IDs | The steps to take | by hand (restart or a choice to make) |
+| gtid_mode (in async replication), log_bin, log_replica_updates, duplicate IDs | The steps to take | by hand (restart or a choice to make) |
 
 How `--execute` stays safe:
 
@@ -189,13 +192,13 @@ Configuration files, as for every Percona Toolkit tool: `/etc/percona-toolkit/pe
 Download a binary from the [releases page](https://github.com/Percona-Lab/pt-gtid-check/releases) and check it:
 
 ```bash
-curl -LO https://github.com/Percona-Lab/pt-gtid-check/releases/download/v0.1.1/pt-gtid-check-linux-amd64
-curl -LO https://github.com/Percona-Lab/pt-gtid-check/releases/download/v0.1.1/SHA256SUMS
+curl -LO https://github.com/Percona-Lab/pt-gtid-check/releases/download/v0.1.2/pt-gtid-check-linux-amd64
+curl -LO https://github.com/Percona-Lab/pt-gtid-check/releases/download/v0.1.2/SHA256SUMS
 sha256sum --ignore-missing -c SHA256SUMS
 chmod +x pt-gtid-check-linux-amd64
 ```
 
-`pt-gtid-check-0.1.1-linux.tar.gz` holds both Linux binaries and a `pt-gtid-check` command that runs the right one.
+`pt-gtid-check-0.1.2-linux.tar.gz` holds both Linux binaries and a `pt-gtid-check` command that runs the right one.
 
 ### Build
 
@@ -203,7 +206,7 @@ chmod +x pt-gtid-check-linux-amd64
 make build          # bin/pt-gtid-check
 make test           # unit tests
 make test-live DSN=h=127.0.0.1,u=root
-make dist VERSION=0.1.1
+make dist VERSION=0.1.2
 ```
 
 Go 1.22 or later; the only dependency is go-sql-driver/mysql.

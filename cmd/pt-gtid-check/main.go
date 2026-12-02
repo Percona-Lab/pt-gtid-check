@@ -26,7 +26,7 @@ const toolName = "pt-gtid-check"
 
 // Set with -ldflags "-X main.Version=... -X main.Commit=... -X main.Build=...".
 var (
-	Version = "0.1.1"
+	Version = "0.1.2"
 	Commit  = "unknown"
 	Build   = "unknown"
 )

@@ -384,6 +384,9 @@ func TestGTIDModeOnlyForAsync(t *testing.T) {
 	if got := severities(fs); len(got) != 3 || !strings.Contains(find(fs, "gtid-mode").Title, "fine without asynchronous replication") {
 		t.Fatalf("cluster alone: %v", got)
 	}
+	if f := find(fs, "gtid-mode"); len(f.Fixes) != 0 {
+		t.Errorf("cluster alone: nothing to fix, got %+v", f.Fixes)
+	}
 	// An async replica of node 1: critical on node 1 and the replica, a warning on the other nodes.
 	r := mysql("10.0.2.1", "dddddddd-0000-0000-0000-000000000004", "", "", channel("10.0.1.1"))
 	r.State.Vars["gtid_mode"] = "OFF"
@@ -400,5 +403,42 @@ func TestGTIDModeOnlyForAsync(t *testing.T) {
 	s.State.Vars["gtid_mode"] = "OFF"
 	if f := find(analyze(t, []*Server{s}, Options{}), "gtid-mode"); f == nil || f.Severity != Info {
 		t.Errorf("standalone: %+v", f)
+	}
+}
+
+// Local writes on a PXC node: the async replicas of the other nodes can mark them as done without touching the cluster.
+func TestErrantOnClusterNodeFixedOnReplica(t *testing.T) {
+	n1 := mysql("10.0.1.1", uA, uC+":1-50", "")
+	n2 := mysql("10.0.1.2", uB, uC+":1-50,"+uB+":1-2", "") // two local writes (wsrep_on=OFF)
+	n1.ClusterName, n2.ClusterName = "pxc", "pxc"
+	n1.State.Galera, n2.State.Galera = true, true
+	n2.State.ServerID = n1.State.ServerID
+	n1.State.Vars["super_read_only"] = "OFF"
+	r := mysql("10.0.2.1", "dddddddd-0000-0000-0000-000000000004", uC+":1-50", "", channel("10.0.1.1"))
+	r.State.Vars["super_read_only"] = "ON" // an empty transaction commits under super_read_only
+	fs := analyze(t, []*Server{n1, n2, r}, Options{})
+	e := find(fs, "errant-transactions")
+	if e == nil || e.Server != "10.0.1.2:3306" || e.Fixes[0].Executable {
+		t.Fatalf("errant on the node: %+v", e)
+	}
+	if last := e.Fixes[len(e.Fixes)-1]; !strings.Contains(last.Title, "mark them as done on its 1 async replica") {
+		t.Errorf("pointer fix: %q", last.Title)
+	}
+	u := find(fs, "errant-upstream")
+	want := []string{"SET GTID_NEXT = '" + uB + ":1'", "BEGIN", "COMMIT", "SET GTID_NEXT = '" + uB + ":2'", "BEGIN", "COMMIT", "SET GTID_NEXT = 'AUTOMATIC'"}
+	if u == nil || u.Server != "10.0.2.1:3306" || u.Severity != Warning || !u.Fixes[0].Executable || !u.Fixes[0].Skip ||
+		!reflect.DeepEqual(u.Fixes[0].Statements, want) || u.Fixes[0].Target.Addr.Host != "10.0.2.1" {
+		t.Fatalf("errant-upstream: %+v", u)
+	}
+	// Once the replica has them, nothing is left to do there.
+	r.State.Executed = gtid.MustParseSet(uC + ":1-50," + uB + ":1-2")
+	if u := find(analyze(t, []*Server{n1, n2, r}, Options{}), "errant-upstream"); u != nil {
+		t.Errorf("done: %+v", u)
+	}
+	// A replica of the node with the local writes gets them by replication: no skip offered.
+	r.State.Executed = gtid.MustParseSet(uC + ":1-50")
+	r.State.Channels = []Channel{channel("10.0.1.2")}
+	if u := find(analyze(t, []*Server{n1, n2, r}, Options{}), "errant-upstream"); u != nil {
+		t.Errorf("replica of the node itself: %+v", u)
 	}
 }
