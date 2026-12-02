@@ -71,6 +71,14 @@ func (t *tool) execute(r *result) int {
 			}
 			continue
 		}
+		if onGalera(fresh, j.fix) && !gtidcheck.AllowedOnGalera(j.fix.Statements) {
+			rec.Result, rec.Detail = "skipped", "refused on a Galera/PXC node"
+			applied = append(applied, rec)
+			if text {
+				t.printf("    %sNot run: %s is a Galera/PXC node, where %s only starts, stops and auto-positions replication.%s\n\n", k.yellow, j.fix.Server, toolName, k.reset)
+			}
+			continue
+		}
 		if err := t.apply(j.fix); err != nil {
 			rec.Result, rec.Detail = "failed", err.Error()
 			applied = append(applied, rec)
@@ -116,6 +124,17 @@ func (t *tool) confirm(prompt string) bool {
 	}
 	a := strings.ToLower(strings.TrimSpace(line))
 	return a == "y" || a == "yes"
+}
+
+// onGalera tells whether the fix's target is a Galera/PXC node, from the fresh check. A second guard: the analysis
+// already keeps such fixes from running.
+func onGalera(r *result, x gtidcheck.Fix) bool {
+	for _, s := range r.servers {
+		if strings.EqualFold(s.Node.Addr.String(), x.Target.Addr.String()) && (s.State.Galera || s.ClusterName != "") {
+			return true
+		}
+	}
+	return false
 }
 
 // stillThere tells whether the fresh check has the same finding with the same fix.

@@ -11,7 +11,7 @@ With `fix --execute` it runs the fixes that are safe to run as SQL, one at a tim
 It supports MySQL 5.7 to 9.x, Percona Server, Percona XtraDB Cluster and MariaDB 10.x / 11.x, and follows
 Percona Toolkit conventions (DSNs, connection options, `--recursion-method`, configuration files).
 
-> **Status: 0.1.2.** Tested against MySQL 9.7 replication chains. MariaDB, Galera and Aurora support is covered by
+> **Status: 0.1.3.** Tested against MySQL 9.7 replication chains. MariaDB, Galera and Aurora support is covered by
 > unit tests only so far: please try it on those and report problems.
 
 ## Quick start
@@ -114,11 +114,11 @@ none is, `fix` says so and does not suggest `--execute`:
 | Errant transactions on a Galera/PXC node | On each async replica of the other nodes: commit an empty transaction with each GTID, so the replica never applies them. Nothing changes on the cluster. Right for local writes not meant to replicate, wrong for real data changes | only with `--allow-skip`, up to `--max-inject` GTIDs |
 | Errant transactions (MariaDB) | `RESET MASTER` and restore `gtid_slave_pos` | by hand |
 | SQL error 1205, 1213 (lock wait, deadlock) | Retry: `START REPLICA SQL_THREAD` | yes |
-| SQL error 1062, 1032, 1452, 1146, ... (data or schema differs) | Skip the transaction: an empty transaction with its GTID (MariaDB: `sql_slave_skip_counter`) | only with `--allow-skip` |
+| SQL error 1062, 1032, 1452, 1146, ... (data or schema differs) | Skip the transaction: an empty transaction with its GTID (MariaDB: `sql_slave_skip_counter`) | only with `--allow-skip`, never on a Galera/PXC node |
 | Stopped IO / SQL thread | `START REPLICA IO_THREAD` / `SQL_THREAD` | yes, unless the source purged what it needs |
 | IO network errors | `START REPLICA IO_THREAD` once fixed | yes |
 | Not using auto-positioning | `STOP REPLICA; CHANGE REPLICATION SOURCE TO SOURCE_AUTO_POSITION = 1; START REPLICA` | yes, only when running and nothing is purged or errant |
-| gtid_strict_mode off (MariaDB) | `SET GLOBAL gtid_strict_mode = ON` | yes, unless errant transactions |
+| gtid_strict_mode off (MariaDB) | `SET GLOBAL gtid_strict_mode = ON` | yes, unless errant transactions; on Galera by hand, on every node |
 | Purged transactions | Rebuild the replica (clone, XtraBackup); or, if its data is already there, `SET GLOBAL gtid_purged = '+...'` (MySQL 5.7: `STOP SLAVE; RESET MASTER; SET GLOBAL gtid_purged` = executed + missing; `START SLAVE`) | by hand |
 | gtid_mode (in async replication), log_bin, log_replica_updates, duplicate IDs | The steps to take | by hand (restart or a choice to make) |
 
@@ -131,6 +131,10 @@ How `--execute` stays safe:
   resets `GTID_NEXT` and stops.
 - Fixes that throw a transaction away need `--allow-skip` as well. After skipping, compare the data with
   pt-table-checksum and repair it with pt-table-sync.
+- On a Galera/PXC node it only starts and stops the node's own async replication and switches it to
+  auto-positioning. It never writes there (no empty transactions, no skips) and never changes a setting: those fixes
+  are printed for you to run by hand. This is checked twice: when the fixes are worked out, and again just before
+  each one runs.
 - At the end it checks the topology again and prints what is left.
 
 ## How the topology is found
@@ -192,13 +196,13 @@ Configuration files, as for every Percona Toolkit tool: `/etc/percona-toolkit/pe
 Download a binary from the [releases page](https://github.com/Percona-Lab/pt-gtid-check/releases) and check it:
 
 ```bash
-curl -LO https://github.com/Percona-Lab/pt-gtid-check/releases/download/v0.1.2/pt-gtid-check-linux-amd64
-curl -LO https://github.com/Percona-Lab/pt-gtid-check/releases/download/v0.1.2/SHA256SUMS
+curl -LO https://github.com/Percona-Lab/pt-gtid-check/releases/download/v0.1.3/pt-gtid-check-linux-amd64
+curl -LO https://github.com/Percona-Lab/pt-gtid-check/releases/download/v0.1.3/SHA256SUMS
 sha256sum --ignore-missing -c SHA256SUMS
 chmod +x pt-gtid-check-linux-amd64
 ```
 
-`pt-gtid-check-0.1.2-linux.tar.gz` holds both Linux binaries and a `pt-gtid-check` command that runs the right one.
+`pt-gtid-check-0.1.3-linux.tar.gz` holds both Linux binaries and a `pt-gtid-check` command that runs the right one.
 
 ### Build
 
@@ -206,7 +210,7 @@ chmod +x pt-gtid-check-linux-amd64
 make build          # bin/pt-gtid-check
 make test           # unit tests
 make test-live DSN=h=127.0.0.1,u=root
-make dist VERSION=0.1.2
+make dist VERSION=0.1.3
 ```
 
 Go 1.22 or later; the only dependency is go-sql-driver/mysql.

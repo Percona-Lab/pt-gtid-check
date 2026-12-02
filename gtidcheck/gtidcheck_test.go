@@ -442,3 +442,53 @@ func TestErrantOnClusterNodeFixedOnReplica(t *testing.T) {
 		t.Errorf("replica of the node itself: %+v", u)
 	}
 }
+
+// --execute never writes or changes a setting on a Galera/PXC node.
+func TestGaleraGuard(t *testing.T) {
+	for stmts, want := range map[string]bool{
+		"START REPLICA SQL_THREAD FOR CHANNEL 'x'":                                     true,
+		"STOP SLAVE|CHANGE MASTER TO MASTER_AUTO_POSITION = 1|START SLAVE":             true,
+		"CHANGE MASTER 'a' TO MASTER_USE_GTID = slave_pos":                             true,
+		"SET GTID_NEXT = 'x:1'|BEGIN|COMMIT|SET GTID_NEXT = 'AUTOMATIC'|START REPLICA": false,
+		"SET GLOBAL gtid_strict_mode = ON":                                             false,
+		"CHANGE REPLICATION SOURCE TO SOURCE_HOST = 'evil'":                            false,
+		"STOP REPLICA|RESET BINARY LOGS AND GTIDS":                                     false,
+	} {
+		if got := AllowedOnGalera(strings.Split(stmts, "|")); got != want {
+			t.Errorf("%s: got %v", stmts, got)
+		}
+	}
+
+	// A PXC node that is an async replica of an outside server, failing on a duplicate key: the skip is printed only.
+	src := mysql("10.0.9.1", uA, uA+":1-100", "")
+	n1 := mysql("10.0.1.1", uB, uA+":1-99", "")
+	n2 := mysql("10.0.1.2", uC, uA+":1-99", "")
+	n1.ClusterName, n2.ClusterName = "pxc", "pxc"
+	n1.State.Galera, n2.State.Galera = true, true
+	n2.State.ServerID = n1.State.ServerID
+	c := channel("10.0.9.1")
+	c.SQLRunning, c.SQLErrno, c.FailedGTID = "No", 1062, uA+":100"
+	n1.State.Channels = []Channel{c}
+	fs := analyze(t, []*Server{src, n1, n2}, Options{})
+	f := find(fs, "sql-error")
+	if f == nil || f.Fixes[0].Executable || !strings.Contains(f.Fixes[0].Why, "Galera") {
+		t.Fatalf("skip on a PXC node: %+v", f)
+	}
+	// Starting the node's own channel is still allowed.
+	n1.State.Channels[0] = channel("10.0.9.1")
+	n1.State.Channels[0].SQLRunning = "No"
+	if f := find(analyze(t, []*Server{src, n1, n2}, Options{}), "sql-stopped"); f == nil || !f.Fixes[0].Executable {
+		t.Errorf("start on a PXC node: %+v", f)
+	}
+
+	// MariaDB Galera: gtid_strict_mode is set on every node by hand.
+	m1, m2 := mariadb("10.0.3.1", 1, "0-1-10", ""), mariadb("10.0.3.2", 1, "0-1-10", "")
+	m1.ClusterName, m2.ClusterName = "mg", "mg"
+	m1.State.Galera, m2.State.Galera = true, true
+	m1.State.Vars["gtid_strict_mode"], m2.State.Vars["gtid_strict_mode"] = "OFF", "OFF"
+	for _, f := range analyze(t, []*Server{m1, m2}, Options{}) {
+		if f.Code == "gtid-strict-mode" && (f.Fixes[0].Executable || !strings.Contains(f.Fixes[0].Title, "every node")) {
+			t.Errorf("strict mode on Galera: %+v", f.Fixes[0])
+		}
+	}
+}

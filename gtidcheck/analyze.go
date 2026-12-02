@@ -123,6 +123,7 @@ func Analyze(servers []*Server, topo topology.Topology, o Options) []Finding {
 		a.settings(s)
 		a.channels(s)
 	}
+	a.guardGalera()
 	sort.SliceStable(a.findings, func(i, j int) bool { return a.findings[i].Severity > a.findings[j].Severity })
 	return a.findings
 }
@@ -156,6 +157,54 @@ func (a *analyzer) sourceOf(c Channel) *Server {
 		}
 	}
 	return nil
+}
+
+// galera tells whether s is a Galera/PXC node.
+func (a *analyzer) galera(s *Server) bool {
+	return s.State.Galera || len(a.peers(s)) > 0
+}
+
+const galeraSkipWhy = "a Galera/PXC node: an empty GTID transaction may not replicate through the cluster, leaving the nodes with different GTID sets; skip it by hand only after checking that on your version"
+
+// AllowedOnGalera tells whether --execute may run these statements on a Galera/PXC node: only starting and stopping
+// the node's own async replication, and switching it to auto-positioning. Nothing that writes or changes a setting.
+func AllowedOnGalera(statements []string) bool {
+	for _, st := range statements {
+		u := strings.ToUpper(strings.Join(strings.Fields(st), " "))
+		switch {
+		case strings.HasPrefix(u, "--"),
+			strings.HasPrefix(u, "START REPLICA"), strings.HasPrefix(u, "START SLAVE"),
+			strings.HasPrefix(u, "STOP REPLICA"), strings.HasPrefix(u, "STOP SLAVE"),
+			strings.HasPrefix(u, "CHANGE REPLICATION SOURCE TO SOURCE_AUTO_POSITION = 1"),
+			strings.HasPrefix(u, "CHANGE MASTER TO MASTER_AUTO_POSITION = 1"),
+			strings.HasPrefix(u, "CHANGE MASTER") && strings.HasSuffix(u, "TO MASTER_USE_GTID = SLAVE_POS"):
+		default:
+			return false
+		}
+	}
+	return len(statements) > 0
+}
+
+// guardGalera makes sure no fix that --execute runs on a Galera/PXC node does more than AllowedOnGalera permits, even
+// if a check forgets it.
+func (a *analyzer) guardGalera() {
+	for i := range a.findings {
+		for j := range a.findings[i].Fixes {
+			x := &a.findings[i].Fixes[j]
+			if !x.Executable || AllowedOnGalera(x.Statements) {
+				continue
+			}
+			for _, s := range a.servers {
+				if a.galera(s) && strings.EqualFold(s.Node.Addr.String(), x.Target.Addr.String()) {
+					x.Executable = false
+					if x.Why == "" {
+						x.Why = "a Galera/PXC node: pt-gtid-check only starts, stops and auto-positions replication there"
+					}
+					break
+				}
+			}
+		}
+	}
 }
 
 // peers returns the other members of s's Galera cluster.
@@ -377,6 +426,9 @@ func (a *analyzer) settings(s *Server) {
 			Executable: true, Notes: []string{"Also add gtid_strict_mode = ON to my.cnf, or it is off again after a restart."}}
 		if a.errant[s] {
 			f.Executable, f.Why = false, "the server has errant transactions: fix them first, or replication stops on them"
+		} else if a.galera(s) {
+			f.Title = "Turn on gtid_strict_mode on every node of the cluster"
+			f.Executable, f.Why = false, "a Galera node: set it on every node of the cluster, not on one"
 		}
 		if sev == Critical {
 			sev = Warning // strict mode guards the GTID position; replication still works without it
@@ -977,6 +1029,9 @@ func (a *analyzer) sqlError(s *Server, c Channel, on string) {
 				skip.Statements = append(skip.Statements, "SET @@SESSION.default_master_connection = "+quoteString(c.Name))
 			}
 			skip.Statements = append(skip.Statements, "SET GLOBAL sql_slave_skip_counter = 1", startStatement(st, "SQL_THREAD", c))
+		}
+		if a.galera(s) {
+			skip.Executable, skip.Why = false, galeraSkipWhy
 		}
 		f.Fixes = []Fix{skip}
 		if e.kind == kindSchema {

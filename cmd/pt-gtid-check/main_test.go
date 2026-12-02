@@ -27,7 +27,7 @@ func TestArguments(t *testing.T) {
 	}{
 		{[]string{"--help"}, 0, "Usage:"},
 		{[]string{"help"}, 0, "Commands:"},
-		{[]string{"--version"}, 0, "pt-gtid-check 0.1.2"},
+		{[]string{"--version"}, 0, "pt-gtid-check 0.1.3"},
 		{nil, 1, "give a SERVER"},
 		{[]string{"diagnose"}, 1, "pt-gtid-check diagnose h=10.0.0.1"},
 		{[]string{"h=a", "h=b"}, 1, "give one SERVER"},
