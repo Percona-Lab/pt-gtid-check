@@ -354,3 +354,51 @@ func TestVersionAndSyntax(t *testing.T) {
 		t.Error(quoteString(`a'b\c`))
 	}
 }
+
+// GTIDs matter only for asynchronous replication: a Galera cluster replicates between its nodes without them.
+func TestGTIDModeOnlyForAsync(t *testing.T) {
+	node := func(host, uuid string) *Server {
+		n := mysql(host, uuid, "", "")
+		n.ClusterName, n.State.Galera = "pxc", true
+		n.State.Vars["gtid_mode"], n.State.Vars["enforce_gtid_consistency"] = "OFF", "OFF"
+		return n
+	}
+	n1, n2, n3 := node("10.0.1.1", uA), node("10.0.1.2", uB), node("10.0.1.3", uC)
+	n2.State.ServerID, n3.State.ServerID = n1.State.ServerID, n1.State.ServerID
+	severities := func(fs []Finding) map[string]Severity {
+		out := map[string]Severity{}
+		for _, f := range fs {
+			if f.Code == "gtid-mode" {
+				out[f.Server] = f.Severity
+			}
+		}
+		return out
+	}
+	// A cluster on its own: only notes, so the check exits 0.
+	fs := analyze(t, []*Server{n1, n2, n3}, Options{})
+	for _, f := range fs {
+		if f.Severity != Info {
+			t.Errorf("cluster alone: %s %s is %v", f.Server, f.Code, f.Severity)
+		}
+	}
+	if got := severities(fs); len(got) != 3 || !strings.Contains(find(fs, "gtid-mode").Title, "fine without asynchronous replication") {
+		t.Fatalf("cluster alone: %v", got)
+	}
+	// An async replica of node 1: critical on node 1 and the replica, a warning on the other nodes.
+	r := mysql("10.0.2.1", "dddddddd-0000-0000-0000-000000000004", "", "", channel("10.0.1.1"))
+	r.State.Vars["gtid_mode"] = "OFF"
+	got := severities(analyze(t, []*Server{n1, n2, n3, r}, Options{}))
+	want := map[string]Severity{"10.0.1.1:3306": Critical, "10.0.2.1:3306": Critical, "10.0.1.2:3306": Warning, "10.0.1.3:3306": Warning}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("with a replica: got %v, want %v", got, want)
+	}
+	if f := find(analyze(t, []*Server{n1, n2, n3, r}, Options{}), "gtid-mode"); !strings.Contains(f.Fixes[0].Title, "every node of the cluster") {
+		t.Errorf("PXC fix: %q", f.Fixes[0].Title)
+	}
+	// A standalone server with GTIDs off: a note.
+	s := mysql("10.0.3.1", uA, "", "")
+	s.State.Vars["gtid_mode"] = "OFF"
+	if f := find(analyze(t, []*Server{s}, Options{}), "gtid-mode"); f == nil || f.Severity != Info {
+		t.Errorf("standalone: %+v", f)
+	}
+}

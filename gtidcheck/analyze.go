@@ -172,6 +172,11 @@ func (a *analyzer) peers(s *Server) []*Server {
 	return out
 }
 
+// inAsync tells whether s replicates asynchronously: it has a channel, or a server has a channel from it.
+func (a *analyzer) inAsync(s *Server) bool {
+	return len(s.State.Channels) > 0 || len(a.replicasOf(s)) > 0
+}
+
 // replicasOf returns the servers with a channel from s.
 func (a *analyzer) replicasOf(s *Server) []*Server {
 	var out []*Server
@@ -319,22 +324,48 @@ func (a *analyzer) settings(s *Server) {
 	st := s.State
 	label := s.Label()
 	auroraReader := s.Aurora && !s.Primary && len(st.Channels) == 0 // shares the writer's storage
+	// GTIDs matter only for asynchronous replication: Galera replicates between its nodes without them. A server
+	// in async replication needs them; a Galera peer of one needs them to take over its replicas or its source.
+	sev, why := Info, "GTIDs are only needed if you add asynchronous replicas or sources: nothing replicates asynchronously to or from this server now."
+	peerInAsync := false
+	for _, p := range a.peers(s) {
+		peerInAsync = peerInAsync || a.inAsync(p)
+	}
+	switch {
+	case a.inAsync(s):
+		sev, why = Critical, "This server is in asynchronous replication"
+	case peerInAsync:
+		sev, why = Warning, "A node of this cluster is in asynchronous replication; without GTIDs here, its replicas or its source cannot move to this node"
+	}
 	if st.Flavor == MySQL {
 		if mode := st.GTIDMode(); mode != "ON" && !auroraReader {
-			a.add(Finding{Severity: Critical, Code: "gtid-mode", Server: label,
-				Title:   fmt.Sprintf("gtid_mode is %s (enforce_gtid_consistency %s)", mode, strings.ToUpper(st.Var("enforce_gtid_consistency"))),
-				Explain: "GTID replication needs gtid_mode=ON and enforce_gtid_consistency=ON on every server.",
-				Fixes: []Fix{{Title: "Turn on GTIDs online, one step at a time on every server", Target: s.Node,
-					Why: "each step must be done on every server of the topology before the next",
-					Statements: []string{
-						"SET PERSIST enforce_gtid_consistency = WARN  -- then watch the error log for statements that GTIDs do not allow",
-						"SET PERSIST enforce_gtid_consistency = ON",
-						"SET PERSIST gtid_mode = OFF_PERMISSIVE",
-						"SET PERSIST gtid_mode = ON_PERMISSIVE",
-						"-- wait until SHOW STATUS LIKE 'Ongoing_anonymous_transaction_count' is 0 on every server",
-						"SET PERSIST gtid_mode = ON",
-					},
-					Notes: []string{"MySQL 5.7 has no SET PERSIST: use SET GLOBAL and add the settings to my.cnf.", "Then turn on auto-positioning on the replicas."}}}})
+			explain := "GTID replication needs gtid_mode=ON and enforce_gtid_consistency=ON on every server. "
+			if sev == Info {
+				explain = ""
+			} else {
+				why += "."
+			}
+			explain += why
+			fix := Fix{Title: "Turn on GTIDs online, one step at a time on every server", Target: s.Node,
+				Why: "each step must be done on every server of the topology before the next",
+				Statements: []string{
+					"SET PERSIST enforce_gtid_consistency = WARN  -- then watch the error log for statements that GTIDs do not allow",
+					"SET PERSIST enforce_gtid_consistency = ON",
+					"SET PERSIST gtid_mode = OFF_PERMISSIVE",
+					"SET PERSIST gtid_mode = ON_PERMISSIVE",
+					"-- wait until SHOW STATUS LIKE 'Ongoing_anonymous_transaction_count' is 0 on every server",
+					"SET PERSIST gtid_mode = ON",
+				},
+				Notes: []string{"MySQL 5.7 has no SET PERSIST: use SET GLOBAL and add the settings to my.cnf.", "Then turn on auto-positioning on the replicas."}}
+			if st.Galera {
+				fix.Title = "Turn on GTIDs online, one step at a time on every node of the cluster"
+				fix.Why = "each step must be done on every node of the cluster before the next: the nodes must have the same gtid_mode"
+			}
+			title := fmt.Sprintf("gtid_mode is %s (enforce_gtid_consistency %s)", mode, strings.ToUpper(st.Var("enforce_gtid_consistency")))
+			if sev == Info {
+				title += ": fine without asynchronous replication"
+			}
+			a.add(Finding{Severity: sev, Code: "gtid-mode", Server: label, Title: title, Explain: explain, Fixes: []Fix{fix}})
 		}
 	} else if !st.On("gtid_strict_mode") {
 		f := Fix{Title: "Turn on gtid_strict_mode", Target: s.Node, Statements: []string{"SET GLOBAL gtid_strict_mode = ON"},
@@ -342,7 +373,10 @@ func (a *analyzer) settings(s *Server) {
 		if a.errant[s] {
 			f.Executable, f.Why = false, "the server has errant transactions: fix them first, or replication stops on them"
 		}
-		a.add(Finding{Severity: Warning, Code: "gtid-strict-mode", Server: label, Title: "gtid_strict_mode is OFF",
+		if sev == Critical {
+			sev = Warning // strict mode guards the GTID position; replication still works without it
+		}
+		a.add(Finding{Severity: sev, Code: "gtid-strict-mode", Server: label, Title: "gtid_strict_mode is OFF",
 			Explain: "Without strict mode MariaDB accepts out-of-order GTIDs and writes to a replica in the replicated domain, which makes the replica's GTID position wrong after a failover.",
 			Fixes:   []Fix{f}})
 	}

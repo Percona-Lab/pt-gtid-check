@@ -11,7 +11,7 @@ With `fix --execute` it runs the fixes that are safe to run as SQL, one at a tim
 It supports MySQL 5.7 to 9.x, Percona Server, Percona XtraDB Cluster and MariaDB 10.x / 11.x, and follows
 Percona Toolkit conventions (DSNs, connection options, `--recursion-method`, configuration files).
 
-> **Status: 0.1.0.** Tested against MySQL 9.7 replication chains. MariaDB, Galera and Aurora support is covered by
+> **Status: 0.1.1.** Tested against MySQL 9.7 replication chains. MariaDB, Galera and Aurora support is covered by
 > unit tests only so far: please try it on those and report problems.
 
 ## Quick start
@@ -93,7 +93,7 @@ Run pt-gtid-check diagnose for the reasons, and pt-gtid-check fix for the fixes 
 | Stopped threads | warning | IO or SQL thread stopped without an error. |
 | Lag | warning | More than `--max-lag` seconds behind, with the number of received but unapplied transactions. |
 | Auto-positioning | warning | The replica uses binary log file and position instead of `SOURCE_AUTO_POSITION` (MariaDB: `MASTER_USE_GTID`), so it cannot be repointed after a failover. MariaDB `current_pos` is a note: `slave_pos` is recommended. |
-| gtid_mode | critical | `gtid_mode` / `enforce_gtid_consistency` not ON (MySQL). |
+| gtid_mode | critical / warning / note | `gtid_mode` / `enforce_gtid_consistency` not ON (MySQL). Critical on a server in asynchronous replication, a warning on the other nodes of its Galera cluster (its replicas cannot move to them), and only a note otherwise: a Galera/PXC cluster replicates between its nodes without GTIDs. |
 | gtid_strict_mode | warning | Off on MariaDB. |
 | Binary log settings | warning / critical | No binary log, or `log_replica_updates` off, on a replica (cannot be promoted cleanly). Critical on a Galera node with async replicas: they miss the other nodes' writes. |
 | Duplicate server_uuid / server_id | critical | Usually a server cloned with its `auto.cnf`. Galera peers sharing a server_id are fine. |
@@ -189,13 +189,13 @@ Configuration files, as for every Percona Toolkit tool: `/etc/percona-toolkit/pe
 Download a binary from the [releases page](https://github.com/Percona-Lab/pt-gtid-check/releases) and check it:
 
 ```bash
-curl -LO https://github.com/Percona-Lab/pt-gtid-check/releases/download/v0.1.0/pt-gtid-check-linux-amd64
-curl -LO https://github.com/Percona-Lab/pt-gtid-check/releases/download/v0.1.0/SHA256SUMS
+curl -LO https://github.com/Percona-Lab/pt-gtid-check/releases/download/v0.1.1/pt-gtid-check-linux-amd64
+curl -LO https://github.com/Percona-Lab/pt-gtid-check/releases/download/v0.1.1/SHA256SUMS
 sha256sum --ignore-missing -c SHA256SUMS
 chmod +x pt-gtid-check-linux-amd64
 ```
 
-`pt-gtid-check-0.1.0-linux.tar.gz` holds both Linux binaries and a `pt-gtid-check` command that runs the right one.
+`pt-gtid-check-0.1.1-linux.tar.gz` holds both Linux binaries and a `pt-gtid-check` command that runs the right one.
 
 ### Build
 
@@ -203,7 +203,7 @@ chmod +x pt-gtid-check-linux-amd64
 make build          # bin/pt-gtid-check
 make test           # unit tests
 make test-live DSN=h=127.0.0.1,u=root
-make dist VERSION=0.1.0
+make dist VERSION=0.1.1
 ```
 
 Go 1.22 or later; the only dependency is go-sql-driver/mysql.
