@@ -26,7 +26,7 @@ const toolName = "pt-gtid-check"
 
 // Set with -ldflags "-X main.Version=... -X main.Commit=... -X main.Build=...".
 var (
-	Version = "0.1.3"
+	Version = "0.1.4"
 	Commit  = "unknown"
 	Build   = "unknown"
 )
@@ -42,7 +42,7 @@ type options struct {
 	maxLag                                              int64
 	maxInject                                           uint64
 	connectTimeout                                      int
-	execute, yes, allowSkip, version, help              bool
+	execute, yes, allowInject, version, help            bool
 	host, port, user, password, socket, defaultsFile    string
 	charset, sslMode                                    string
 	askPass, passwordSet                                bool
@@ -61,7 +61,7 @@ Commands:
   diagnose   Explain SERVER in detail: its GTID sets, every channel and applier worker, how it
              compares with its source, and every problem with the reasons and the fixes.
   fix        Print the fixes for the problems found. With --execute, run the ones that can be
-             run safely as SQL, one at a time, after asking (see --yes, --allow-skip).
+             run safely as SQL, one at a time, after asking (see --yes, --allow-inject-empty).
 
 SERVER is any server of the topology, one of:
   h=host,P=3306,u=user        a Percona Toolkit DSN (keys: h P u p S F A)
@@ -88,8 +88,9 @@ Fixing:
   --execute                 (fix) Run the fixes that can be run as SQL. Each one is checked again
                             just before it runs, and skipped if the problem changed
   --yes                     Do not ask before each fix
-  --allow-skip              Also run fixes that skip a failing transaction on a replica (its
-                            changes are lost there; check the data with pt-table-checksum)
+  --allow-inject-empty      Also run fixes that commit empty transactions: injecting errant GTIDs,
+                            skipping a failing transaction on a replica (its changes are lost
+                            there; check the data with pt-table-checksum). Never on a PXC node
   --max-inject N            Most empty transactions a fix injects for errant transactions
                             (default 1000)
 
@@ -143,7 +144,7 @@ func newFlagSet(o *options) *flag.FlagSet {
 	fs.IntVar(&o.connectTimeout, "connect-timeout", 5, "")
 	boolean(&o.execute, "execute")
 	boolean(&o.yes, "yes")
-	boolean(&o.allowSkip, "allow-skip")
+	boolean(&o.allowInject, "allow-inject-empty")
 	boolean(&o.version, "version")
 	boolean(&o.help, "help")
 	str(&o.host, "", "host", "h")
@@ -216,8 +217,8 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		return fail("invalid --color %q (auto, always, never)", o.color)
 	case o.connectTimeout <= 0 || o.maxLag < 0:
 		return fail("--connect-timeout must be more than 0 and --max-lag 0 or more")
-	case (o.execute || o.allowSkip) && command != "fix":
-		return fail("--execute and --allow-skip go with the fix command: %s fix --execute ...", toolName)
+	case (o.execute || o.allowInject) && command != "fix":
+		return fail("--execute and --allow-inject-empty go with the fix command: %s fix --execute ...", toolName)
 	case o.execute && o.format == "json" && !o.yes:
 		return fail("--execute with --format json needs --yes (it cannot ask)")
 	}

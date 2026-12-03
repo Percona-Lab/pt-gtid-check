@@ -43,11 +43,11 @@ func (t *tool) execute(r *result) int {
 			t.printf("%s[%d/%d]%s %s %s%s%s\n    %s\n", k.bold, i+1, len(jobs), k.reset, t.severity(j.finding.Severity), k.bold, j.finding.Server, k.reset, j.finding.Title)
 			t.printFix(j.fix, "    ")
 		}
-		if j.fix.Skip && !t.o.allowSkip {
-			rec.Result, rec.Detail = "skipped", "skips a transaction: needs --allow-skip"
+		if gtidcheck.InjectsEmpty(j.fix) && !t.o.allowInject {
+			rec.Result, rec.Detail = "skipped", "commits empty transactions or skips one: needs --allow-inject-empty"
 			applied = append(applied, rec)
 			if text {
-				t.printf("    %sNot run: it skips a transaction; add --allow-skip to run it.%s\n\n", k.yellow, k.reset)
+				t.printf("    %sNot run: it commits empty transactions (or skips one); add --allow-inject-empty to run it, after checking the data.%s\n\n", k.yellow, k.reset)
 			}
 			continue
 		}

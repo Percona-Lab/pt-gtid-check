@@ -27,14 +27,15 @@ func TestArguments(t *testing.T) {
 	}{
 		{[]string{"--help"}, 0, "Usage:"},
 		{[]string{"help"}, 0, "Commands:"},
-		{[]string{"--version"}, 0, "pt-gtid-check 0.1.3"},
+		{[]string{"--version"}, 0, "pt-gtid-check 0.1.4"},
 		{nil, 1, "give a SERVER"},
 		{[]string{"diagnose"}, 1, "pt-gtid-check diagnose h=10.0.0.1"},
 		{[]string{"h=a", "h=b"}, 1, "give one SERVER"},
 		{[]string{"--nope", "h=a"}, 1, "unknown option --nope"},
 		{[]string{"h=a", "--format", "xml"}, 1, `invalid --format "xml"`},
 		{[]string{"h=a", "--execute"}, 1, "go with the fix command"},
-		{[]string{"diagnose", "h=a", "--allow-skip"}, 1, "go with the fix command"},
+		{[]string{"diagnose", "h=a", "--allow-inject-empty"}, 1, "go with the fix command"},
+		{[]string{"fix", "h=a", "--allow-skip"}, 1, "unknown option --allow-skip"},
 		{[]string{"fix", "h=a", "--execute", "--format", "json"}, 1, "needs --yes"},
 		{[]string{"h=a", "--recursion-method", "magic"}, 1, `invalid --recursion-method "magic"`},
 		{[]string{"h=a,x=1"}, 1, `unknown DSN key "x"`},
@@ -170,5 +171,17 @@ func TestFixHint(t *testing.T) {
 		if !strings.Contains(out.String(), c.want) || (c.fix.Executable == false && strings.Contains(out.String(), "--execute")) {
 			t.Errorf("%s: %s", c.fix.Title, out.String())
 		}
+	}
+}
+
+// Every fix that commits empty transactions is labelled, and needs --allow-inject-empty.
+func TestInjectLabel(t *testing.T) {
+	inject := gtidcheck.Fix{Title: "Inject", Server: "h:1", Executable: true,
+		Statements: []string{"SET GTID_NEXT = 'u:1'", "BEGIN", "COMMIT", "SET GTID_NEXT = 'AUTOMATIC'"}}
+	var out bytes.Buffer
+	tl := &tool{o: &options{}, out: &out}
+	tl.printFixes(&result{findings: []gtidcheck.Finding{{Severity: gtidcheck.Critical, Server: "h:1", Title: "x", Fixes: []gtidcheck.Fix{inject}}}})
+	if !strings.Contains(out.String(), "[runs with --execute --allow-inject-empty]") || !strings.Contains(out.String(), "only with\n--allow-inject-empty") {
+		t.Errorf("%s", out.String())
 	}
 }

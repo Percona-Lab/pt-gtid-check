@@ -46,10 +46,11 @@ type Fix struct {
 	// Executable fixes are run by --execute. The others are printed for a person to run, or are steps outside
 	// SQL (a configuration change, a rebuild); Why says why.
 	Executable bool `json:"executable"`
-	// Skip fixes throw a transaction away; --execute runs them only with --allow-skip.
-	Skip  bool     `json:"skips_transaction,omitempty"`
-	Why   string   `json:"not_executable_because,omitempty"`
-	Notes []string `json:"notes,omitempty"`
+	// Inject fixes commit empty transactions (SET GTID_NEXT), or skip a transaction (MariaDB sql_slave_skip_counter);
+	// --execute runs them only with --allow-inject-empty. Analyze sets it on every fix with SET GTID_NEXT.
+	Inject bool     `json:"injects_empty_transactions,omitempty"`
+	Why    string   `json:"not_executable_because,omitempty"`
+	Notes  []string `json:"notes,omitempty"`
 }
 
 // Finding is a problem (or a note) about a server.
@@ -124,6 +125,7 @@ func Analyze(servers []*Server, topo topology.Topology, o Options) []Finding {
 		a.channels(s)
 	}
 	a.guardGalera()
+	a.markInject()
 	sort.SliceStable(a.findings, func(i, j int) bool { return a.findings[i].Severity > a.findings[j].Severity })
 	return a.findings
 }
@@ -183,6 +185,31 @@ func AllowedOnGalera(statements []string) bool {
 		}
 	}
 	return len(statements) > 0
+}
+
+// InjectsEmpty tells whether a fix commits empty transactions (SET GTID_NEXT) or skips a transaction, so that
+// --execute runs it only with --allow-inject-empty. It reads the statements, so no fix can leave it out.
+func InjectsEmpty(x Fix) bool {
+	if x.Inject {
+		return true
+	}
+	for _, s := range x.Statements {
+		u := strings.ToUpper(s)
+		if strings.Contains(u, "GTID_NEXT") || strings.Contains(u, "SKIP_COUNTER") {
+			return true
+		}
+	}
+	return false
+}
+
+// markInject sets Inject on every fix that injects empty transactions or skips one.
+func (a *analyzer) markInject() {
+	for i := range a.findings {
+		for j := range a.findings[i].Fixes {
+			x := &a.findings[i].Fixes[j]
+			x.Inject = InjectsEmpty(*x)
+		}
+	}
 }
 
 // guardGalera makes sure no fix that --execute runs on a Galera/PXC node does more than AllowedOnGalera permits, even
@@ -681,7 +708,10 @@ func (a *analyzer) errantMySQL(s *Server, ups []*Server) {
 	}
 	switch {
 	case root.State.Galera || len(a.peers(root)) > 0:
-		inject.Executable, inject.Why = false, "the target is a Galera node: check that your version replicates empty GTID transactions through the cluster first, or fix it on the async replicas instead"
+		inject.Executable, inject.Why = false, "the target is a Galera/PXC node: check on a test cluster that your version replicates empty GTID transactions to every node first"
+		if a.galera(s) {
+			inject.Why += ", or fix it on the async replicas instead (see errant-upstream)"
+		}
 	case root.State.GTIDMode() != "ON":
 		inject.Executable, inject.Why = false, "gtid_mode is not ON on "+root.Label()
 	case root.State.On("super_read_only") || root.State.On("read_only"):
@@ -751,7 +781,7 @@ func (a *analyzer) errantOnReplicas(node *Server, errant gtid.Set) int {
 			n := need.Count()
 			st := r.State
 			fix := Fix{Title: "Mark them as done on this replica: commit an empty transaction with each GTID", Target: r.Node,
-				Executable: true, Skip: true,
+				Executable: true, Inject: true,
 				Notes: []string{"The replica then never applies those transactions: right for local writes on " + node.Label() + " that were not meant to replicate (for example made with wsrep_on=OFF), wrong if they are real data changes.",
 					"Nothing changes on the cluster. The replica's own replicas get the empty transactions too."}}
 			gtids, all := need.GTIDs(a.o.MaxInject)
@@ -1010,7 +1040,7 @@ func (a *analyzer) sqlError(s *Server, c Channel, on string) {
 	case kindTransient:
 		f.Fixes = []Fix{retry}
 	case kindData, kindSchema:
-		skip := Fix{Title: "Skip the failing transaction", Target: s.Node, Executable: true, Skip: true,
+		skip := Fix{Title: "Skip the failing transaction", Target: s.Node, Executable: true, Inject: true,
 			Notes: []string{"Skipping throws the transaction's changes away on this replica, so its data differs from the source's afterwards: check it with pt-table-checksum and repair it with pt-table-sync."}}
 		if e.kind == kindSchema {
 			skip.Notes = append(skip.Notes, "Often better: create or fix the table or database on the replica so it matches the source, then retry the transaction.")

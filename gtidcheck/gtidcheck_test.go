@@ -222,7 +222,7 @@ func TestSQLError(t *testing.T) {
 	fs := analyze(t, []*Server{p, r}, Options{})
 	f := find(fs, "sql-error")
 	want := []string{"SET GTID_NEXT = '" + uA + ":101'", "BEGIN", "COMMIT", "SET GTID_NEXT = 'AUTOMATIC'", "START REPLICA SQL_THREAD"}
-	if f == nil || !f.Fixes[0].Skip || !f.Fixes[0].Executable || !reflect.DeepEqual(f.Fixes[0].Statements, want) {
+	if f == nil || !f.Fixes[0].Inject || !f.Fixes[0].Executable || !reflect.DeepEqual(f.Fixes[0].Statements, want) {
 		t.Fatalf("%+v", f)
 	}
 	if !strings.Contains(f.Explain, "Duplicate key") {
@@ -231,7 +231,7 @@ func TestSQLError(t *testing.T) {
 	// A lock wait timeout is retried.
 	r.State.Channels[0].SQLErrno = 1205
 	f = find(analyze(t, []*Server{p, r}, Options{}), "sql-error")
-	if f.Fixes[0].Skip || f.Fixes[0].Statements[0] != "START REPLICA SQL_THREAD" {
+	if f.Fixes[0].Inject || f.Fixes[0].Statements[0] != "START REPLICA SQL_THREAD" {
 		t.Errorf("1205: %+v", f.Fixes[0])
 	}
 	// Error code only in the message.
@@ -426,7 +426,7 @@ func TestErrantOnClusterNodeFixedOnReplica(t *testing.T) {
 	}
 	u := find(fs, "errant-upstream")
 	want := []string{"SET GTID_NEXT = '" + uB + ":1'", "BEGIN", "COMMIT", "SET GTID_NEXT = '" + uB + ":2'", "BEGIN", "COMMIT", "SET GTID_NEXT = 'AUTOMATIC'"}
-	if u == nil || u.Server != "10.0.2.1:3306" || u.Severity != Warning || !u.Fixes[0].Executable || !u.Fixes[0].Skip ||
+	if u == nil || u.Server != "10.0.2.1:3306" || u.Severity != Warning || !u.Fixes[0].Executable || !u.Fixes[0].Inject ||
 		!reflect.DeepEqual(u.Fixes[0].Statements, want) || u.Fixes[0].Target.Addr.Host != "10.0.2.1" {
 		t.Fatalf("errant-upstream: %+v", u)
 	}
@@ -490,5 +490,19 @@ func TestGaleraGuard(t *testing.T) {
 		if f.Code == "gtid-strict-mode" && (f.Fixes[0].Executable || !strings.Contains(f.Fixes[0].Title, "every node")) {
 			t.Errorf("strict mode on Galera: %+v", f.Fixes[0])
 		}
+	}
+}
+
+// The errant inject, the skip and the replica-side mark all need --allow-inject-empty; starting a thread does not.
+func TestInjectsEmpty(t *testing.T) {
+	p := mysql("10.0.0.1", uA, uA+":1-100", "")
+	r := mysql("10.0.0.2", uB, uA+":1-100,"+uB+":1-3", "", channel("10.0.0.1"))
+	f := find(analyze(t, []*Server{p, r}, Options{}), "errant-transactions")
+	if f == nil || !f.Fixes[0].Executable || !f.Fixes[0].Inject || !InjectsEmpty(f.Fixes[0]) {
+		t.Fatalf("errant inject: %+v", f)
+	}
+	if !InjectsEmpty(Fix{Statements: []string{"SET GLOBAL sql_slave_skip_counter = 1"}}) ||
+		InjectsEmpty(Fix{Statements: []string{"START REPLICA SQL_THREAD"}}) {
+		t.Error("skip counter needs it, START REPLICA does not")
 	}
 }

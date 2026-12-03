@@ -135,8 +135,8 @@ func (t *tool) printFix(x gtidcheck.Fix, pad string) {
 	k := t.col
 	tag := k.green + "[runs with --execute]" + k.reset
 	switch {
-	case x.Executable && x.Skip:
-		tag = k.yellow + "[runs with --execute --allow-skip]" + k.reset
+	case x.Executable && gtidcheck.InjectsEmpty(x):
+		tag = k.yellow + "[runs with --execute --allow-inject-empty]" + k.reset
 	case !x.Executable:
 		tag = k.dim + "[run by hand: " + x.Why + "]" + k.reset
 	}
@@ -208,11 +208,14 @@ func (t *tool) printFixes(r *result) {
 		t.printf("Nothing to fix.\n")
 	}
 	t.printSummary(r, "fix")
-	runnable := 0
+	runnable, inject := 0, 0
 	for _, f := range r.findings {
 		for _, x := range f.Fixes {
 			if x.Executable {
 				runnable++
+				if gtidcheck.InjectsEmpty(x) {
+					inject++
+				}
 				break
 			}
 		}
@@ -220,6 +223,9 @@ func (t *tool) printFixes(r *result) {
 	switch {
 	case runnable > 0:
 		t.printf("Run %s fix --execute to run the fixes marked [runs with --execute], one at a time after asking.\n", toolName)
+		if inject > 0 {
+			t.printf("The fixes marked [runs with --execute --allow-inject-empty] commit empty transactions: they run only with\n--allow-inject-empty as well. Check the data first.\n")
+		}
 	case n > 0:
 		t.printf("None of these fixes is run by %s: decide whether you need them, and run them by hand.\n", toolName)
 	}
